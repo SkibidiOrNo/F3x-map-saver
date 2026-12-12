@@ -507,9 +507,9 @@ local function buildSavedMap(jsonStr)
 	local total = #data.parts
 	local spawned = {}
 
-	-- STAGE 1: Place Parts First (100 parallel per wave)
+	-- STAGE 1: Place Parts First (120 parallel per wave)
 	statusLbl.Text = string.format("1/7 Placing %d parts...", total)
-	local CHUNK = 100
+	local CHUNK = 120
 	for startIdx = 1, total, CHUNK do
 		local endIdx = math.min(total, startIdx + CHUNK - 1)
 		local anchorB = {}
@@ -549,59 +549,54 @@ local function buildSavedMap(jsonStr)
 		ep:InvokeServer("SyncResize", slice)
 	end)
 
-	-- STAGE 3: Decals & Textures (35 parallel workers)
-	local texJobs = {}
+	-- STAGE 3: Fast Batched Decals & Textures (grouped by face index so 150+ apply per call)
+	local faceLayers = {} -- layerIdx -> { create = {}, sync = {} }
+	local totalTexCount = 0
 	for _, item in ipairs(spawned) do
 		local texturesToLoad = item.rec.dcs or (item.rec.dc and { item.rec.dc })
 		if texturesToLoad then
+			local layer = 0
 			for _, d in ipairs(texturesToLoad) do
 				local cleanTex = normalizeAssetId(d.tx)
 				if cleanTex ~= "" then
-					table.insert(texJobs, {
-						part = item.part,
-						face = Enum.NormalId[d.fc] or Enum.NormalId.Front,
-						tType = d.tp or "Decal",
-						tex = cleanTex,
-						tr = d.tr or 0,
-						su = d.su or 2,
-						sv = d.sv or 2,
+					layer += 1
+					totalTexCount += 1
+					if not faceLayers[layer] then
+						faceLayers[layer] = { create = {}, sync = {} }
+					end
+					local face = Enum.NormalId[d.fc] or Enum.NormalId.Front
+					local tType = d.tp or "Decal"
+					table.insert(faceLayers[layer].create, {
+						Part = item.part,
+						Face = face,
+						TextureType = tType,
 					})
+					local syncPayload = {
+						Part = item.part,
+						Face = face,
+						TextureType = tType,
+						Texture = cleanTex,
+						Transparency = d.tr or 0,
+					}
+					if tType == "Texture" then
+						syncPayload.StudsPerTileU = d.su or 2
+						syncPayload.StudsPerTileV = d.sv or 2
+					end
+					table.insert(faceLayers[layer].sync, syncPayload)
 				end
 			end
 		end
 	end
 
-	if #texJobs > 0 then
-		statusLbl.Text = string.format("3/7 Adding %d decals & textures...", #texJobs)
-		local TEX_WORKERS = 35
-		for sIdx = 1, #texJobs, TEX_WORKERS do
-			local eIdx = math.min(#texJobs, sIdx + TEX_WORKERS - 1)
-			local pending = (eIdx - sIdx) + 1
-			for j = sIdx, eIdx do
-				local job = texJobs[j]
-				task.spawn(function()
-					pcall(function()
-						ep:InvokeServer("CreateTextures", {
-							{ Part = job.part, Face = job.face, TextureType = job.tType }
-						})
-						local syncPayload = {
-							Part = job.part,
-							Face = job.face,
-							TextureType = job.tType,
-							Texture = job.tex,
-							Transparency = job.tr,
-						}
-						if job.tType == "Texture" then
-							syncPayload.StudsPerTileU = job.su
-							syncPayload.StudsPerTileV = job.sv
-						end
-						ep:InvokeServer("SyncTexture", { syncPayload })
-					end)
-					pending -= 1
-				end)
-			end
-			while pending > 0 do task.wait() end
-			statusLbl.Text = string.format("3/7 Textures %d / %d...", eIdx, #texJobs)
+	if totalTexCount > 0 then
+		statusLbl.Text = string.format("3/7 Adding %d decals & textures...", totalTexCount)
+		for _, layerData in ipairs(faceLayers) do
+			runBatched(layerData.create, 150, function(slice)
+				ep:InvokeServer("CreateTextures", slice)
+			end)
+			runBatched(layerData.sync, 150, function(slice)
+				ep:InvokeServer("SyncTexture", slice)
+			end)
 		end
 	end
 
@@ -631,45 +626,33 @@ local function buildSavedMap(jsonStr)
 	task.spawn(function() runBatched(transAll, 250, function(s) ep:InvokeServer("SyncTransparency", s) end); sDone -= 1 end)
 	while sDone > 0 do task.wait() end
 
-	-- STAGE 6: Lights (25 parallel workers)
-	local lightJobs = {}
+	-- STAGE 6: Lights (Batches of 100)
+	local lightCreateAll, lightSyncAll = {}, {}
 	for _, item in ipairs(spawned) do
 		if item.rec.lts then
 			for _, l in ipairs(item.rec.lts) do
-				table.insert(lightJobs, { part = item.part, l = l })
+				local lType = l.tp or "PointLight"
+				table.insert(lightCreateAll, { Part = item.part, LightType = lType })
+				local lSync = {
+					Part = item.part,
+					LightType = lType,
+					Color = Color3.new(l.cl[1], l.cl[2], l.cl[3]),
+					Brightness = l.br or 1,
+					Range = l.rn or 8,
+					Shadows = (l.sh == true),
+				}
+				if lType == "SpotLight" or lType == "SurfaceLight" then
+					lSync.Face = Enum.NormalId[l.fc] or Enum.NormalId.Front
+					lSync.Angle = l.an or 90
+				end
+				table.insert(lightSyncAll, lSync)
 			end
 		end
 	end
-	if #lightJobs > 0 then
-		statusLbl.Text = string.format("6/7 Adding %d lights...", #lightJobs)
-		for sIdx = 1, #lightJobs, 25 do
-			local eIdx = math.min(#lightJobs, sIdx + 24)
-			local pending = (eIdx - sIdx) + 1
-			for j = sIdx, eIdx do
-				local job = lightJobs[j]
-				task.spawn(function()
-					pcall(function()
-						local lType = job.l.tp or "PointLight"
-						ep:InvokeServer("CreateLights", { { Part = job.part, LightType = lType } })
-						local lSync = {
-							Part = job.part,
-							LightType = lType,
-							Color = Color3.new(job.l.cl[1], job.l.cl[2], job.l.cl[3]),
-							Brightness = job.l.br or 1,
-							Range = job.l.rn or 8,
-							Shadows = (job.l.sh == true),
-						}
-						if lType == "SpotLight" or lType == "SurfaceLight" then
-							lSync.Face = Enum.NormalId[job.l.fc] or Enum.NormalId.Front
-							lSync.Angle = job.l.an or 90
-						end
-						ep:InvokeServer("SyncLighting", { lSync })
-					end)
-					pending -= 1
-				end)
-			end
-			while pending > 0 do task.wait() end
-		end
+	if #lightCreateAll > 0 then
+		statusLbl.Text = string.format("6/7 Adding %d lights...", #lightCreateAll)
+		runBatched(lightCreateAll, 100, function(s) ep:InvokeServer("CreateLights", s) end)
+		runBatched(lightSyncAll, 100, function(s) ep:InvokeServer("SyncLighting", s) end)
 	end
 
 	-- STAGE 7: Meshes (Batches of 200)
