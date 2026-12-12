@@ -308,6 +308,42 @@ local function extractTextures(p)
 	return (#list > 0) and list or nil
 end
 
+local function extractLights(p)
+	local list = {}
+	for _, l in ipairs(p:GetChildren()) do
+		if l:IsA("PointLight") or l:IsA("SpotLight") or l:IsA("SurfaceLight") then
+			local item = {
+				tp = l.ClassName,
+				cl = { l.Color.R, l.Color.G, l.Color.B },
+				br = l.Brightness,
+				rn = l.Range,
+				sh = l.Shadows,
+			}
+			if l:IsA("SpotLight") or l:IsA("SurfaceLight") then
+				item.fc = l.Face.Name
+				item.an = l.Angle
+			end
+			table.insert(list, item)
+		end
+	end
+	return (#list > 0) and list or nil
+end
+
+local function extractSurfaces(p)
+	local s = {
+		Top = p.TopSurface.Name,
+		Bottom = p.BottomSurface.Name,
+		Front = p.FrontSurface.Name,
+		Back = p.BackSurface.Name,
+		Left = p.LeftSurface.Name,
+		Right = p.RightSurface.Name,
+	}
+	for _, v in pairs(s) do
+		if v ~= "Smooth" then return s end
+	end
+	return nil
+end
+
 local function serializeParts(partList)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -327,6 +363,7 @@ local function serializeParts(partList)
 				mt = p.Material.Name,
 				tr = p.Transparency,
 				cc = p.CanCollide,
+				rf = p.Reflectance,
 			}
 
 			local meshData = extractMeshData(p)
@@ -339,6 +376,16 @@ local function serializeParts(partList)
 			if texList then
 				rec.dcs = texList
 				texCount += #texList
+			end
+
+			local lightList = extractLights(p)
+			if lightList then
+				rec.lts = lightList
+			end
+
+			local surfData = extractSurfaces(p)
+			if surfData then
+				rec.sf = surfData
 			end
 
 			table.insert(records, rec)
@@ -413,9 +460,20 @@ btnGiveF3X.MouseButton1Click:Connect(function()
 	end)
 end)
 
--- Server Loader Logic
+-- Staged Server Loader Logic
 local lastBuiltParts = {}
 local building = false
+
+local function runBatched(items, batchSize, fn)
+	for i = 1, #items, batchSize do
+		local slice = {}
+		for j = i, math.min(#items, i + batchSize - 1) do
+			table.insert(slice, items[j])
+		end
+		pcall(function() fn(slice) end)
+		task.wait(0.05)
+	end
+end
 
 local function buildSavedMap(jsonStr)
 	if building then return end
@@ -438,129 +496,199 @@ local function buildSavedMap(jsonStr)
 	local anchorOrigin = root and CFrame.new(root.Position) or CFrame.new(0, 10, 0)
 
 	local total = #data.parts
-	statusLbl.Text = string.format("Building '%s' (%d parts)...", tostring(data.name), total)
+	local spawned = {} -- { part = Part, rec = rec, cf = CFrame }
 
+	-- STAGE 1: Place Parts First
+	statusLbl.Text = string.format("1/7 Placing %d parts...", total)
 	local CHUNK = 40
 	for startIdx = 1, total, CHUNK do
 		local endIdx = math.min(total, startIdx + CHUNK - 1)
-		local anchorB, colB, matB, colorB, transB, resizeB = {}, {}, {}, {}, {}, {}
-		local meshCreateB, meshTypeB, meshSyncB = {}, {}, {}
-		local texJobs = {}
+		local anchorB = {}
 		local pending = (endIdx - startIdx) + 1
-
 		for i = startIdx, endIdx do
 			local rec = data.parts[i]
 			task.spawn(function()
-				local worldCF
-				if useOriginalCoords and rec.wcf then
-					worldCF = CFrame.new(unpack(rec.wcf))
-				else
-					worldCF = anchorOrigin * CFrame.new(unpack(rec.cf))
-				end
-
+				local worldCF = (useOriginalCoords and rec.wcf)
+					and CFrame.new(unpack(rec.wcf))
+					or (anchorOrigin * CFrame.new(unpack(rec.cf)))
 				local ok, part = pcall(function()
 					return ep:InvokeServer("CreatePart", rec.sh or "Normal", worldCF, workspace)
 				end)
 				if ok and part then
 					table.insert(lastBuiltParts, part)
-					local sz = Vector3.new(rec.sz[1], rec.sz[2], rec.sz[3])
-					local col = Color3.new(rec.cl[1], rec.cl[2], rec.cl[3])
-					local mat = Enum.Material[rec.mt] or Enum.Material.SmoothPlastic
-
+					table.insert(spawned, { part = part, rec = rec, cf = worldCF })
 					table.insert(anchorB, { Part = part, Anchored = true })
-					table.insert(colB, { Part = part, CanCollide = (rec.cc ~= false) })
-					table.insert(matB, { Part = part, Material = mat })
-					table.insert(colorB, { Part = part, Color = col, UnionColoring = true })
-					table.insert(transB, { Part = part, Transparency = rec.tr or 0 })
-					table.insert(resizeB, { Part = part, CFrame = worldCF, Size = sz })
-
-					if rec.ms then
-						table.insert(meshCreateB, { Part = part })
-						local mTypeName = rec.ms.tp or "FileMesh"
-						local mEnum = Enum.MeshType[mTypeName] or Enum.MeshType.FileMesh
-						local sc = Vector3.new(rec.ms.sc[1], rec.ms.sc[2], rec.ms.sc[3])
-						table.insert(meshTypeB, { Part = part, MeshType = mEnum, Scale = sc })
-						if mEnum == Enum.MeshType.FileMesh and rec.ms.id and rec.ms.id ~= "" then
-							table.insert(meshSyncB, {
-								Part = part,
-								MeshType = Enum.MeshType.FileMesh,
-								MeshId = normalizeAssetId(rec.ms.id),
-								TextureId = normalizeAssetId(rec.ms.tx),
-								Scale = sc,
-							})
-						end
-					end
-
-					local texturesToLoad = rec.dcs or (rec.dc and { rec.dc })
-					if texturesToLoad then
-						for _, d in ipairs(texturesToLoad) do
-							local cleanTex = normalizeAssetId(d.tx)
-							if cleanTex ~= "" then
-								table.insert(texJobs, {
-									part = part,
-									face = Enum.NormalId[d.fc] or Enum.NormalId.Front,
-									tType = d.tp or "Decal",
-									tex = cleanTex,
-									tr = d.tr or 0,
-									su = d.su or 2,
-									sv = d.sv or 2,
-								})
-							end
-						end
-					end
 				end
 				pending -= 1
 			end)
 		end
-
 		while pending > 0 do task.wait() end
-		pcall(function()
-			if #anchorB > 0 then ep:InvokeServer("SyncAnchor", anchorB) end
-			if #colB > 0 then ep:InvokeServer("SyncCollision", colB) end
-			if #matB > 0 then ep:InvokeServer("SyncMaterial", matB) end
-			if #colorB > 0 then ep:InvokeServer("SyncColor", colorB) end
-			if #transB > 0 then ep:InvokeServer("SyncTransparency", transB) end
-			if #resizeB > 0 then ep:InvokeServer("SyncResize", resizeB) end
-			if #meshCreateB > 0 then
-				ep:InvokeServer("CreateMeshes", meshCreateB)
-				task.wait(0.04)
-				if #meshTypeB > 0 then ep:InvokeServer("SyncMesh", meshTypeB) end
-				if #meshSyncB > 0 then ep:InvokeServer("SyncMesh", meshSyncB) end
-			end
-		end)
-
-		if #texJobs > 0 then
-			local texDone = #texJobs
-			for _, job in ipairs(texJobs) do
-				task.spawn(function()
-					pcall(function()
-						ep:InvokeServer("CreateTextures", {
-							{ Part = job.part, Face = job.face, TextureType = job.tType }
-						})
-						local syncData = {
-							Part = job.part,
-							Face = job.face,
-							TextureType = job.tType,
-							Texture = job.tex,
-							Transparency = job.tr,
-						}
-						if job.tType == "Texture" then
-							syncData.StudsPerTileU = job.su
-							syncData.StudsPerTileV = job.sv
-						end
-						ep:InvokeServer("SyncTexture", { syncData })
-					end)
-					texDone -= 1
-				end)
-			end
-			while texDone > 0 do task.wait() end
-		end
-
-		statusLbl.Text = string.format("Built %d / %d parts...", endIdx, total)
-		task.wait(0.08)
+		if #anchorB > 0 then pcall(function() ep:InvokeServer("SyncAnchor", anchorB) end) end
+		statusLbl.Text = string.format("1/7 Placed %d / %d parts...", endIdx, total)
+		task.wait(0.05)
 	end
 
-	statusLbl.Text = string.format("Built '%s' (%d parts)!", tostring(data.name), #lastBuiltParts)
+	-- STAGE 2: Scale & Position (SyncResize)
+	statusLbl.Text = "2/7 Scaling parts..."
+	local resizeAll = {}
+	for _, item in ipairs(spawned) do
+		local sz = Vector3.new(item.rec.sz[1], item.rec.sz[2], item.rec.sz[3])
+		table.insert(resizeAll, { Part = item.part, CFrame = item.cf, Size = sz })
+	end
+	runBatched(resizeAll, 60, function(slice)
+		ep:InvokeServer("SyncResize", slice)
+	end)
+
+	-- STAGE 3: Decals & Textures (with Grid Size)
+	statusLbl.Text = "3/7 Adding decals & textures..."
+	local texJobs = {}
+	for _, item in ipairs(spawned) do
+		local texturesToLoad = item.rec.dcs or (item.rec.dc and { item.rec.dc })
+		if texturesToLoad then
+			for _, d in ipairs(texturesToLoad) do
+				local cleanTex = normalizeAssetId(d.tx)
+				if cleanTex ~= "" then
+					table.insert(texJobs, {
+						part = item.part,
+						face = Enum.NormalId[d.fc] or Enum.NormalId.Front,
+						tType = d.tp or "Decal",
+						tex = cleanTex,
+						tr = d.tr or 0,
+						su = d.su or 2,
+						sv = d.sv or 2,
+					})
+				end
+			end
+		end
+	end
+
+	for idx, job in ipairs(texJobs) do
+		pcall(function()
+			ep:InvokeServer("CreateTextures", {
+				{ Part = job.part, Face = job.face, TextureType = job.tType }
+			})
+			local syncPayload = {
+				Part = job.part,
+				Face = job.face,
+				TextureType = job.tType,
+				Texture = job.tex,
+			}
+			if job.tType == "Texture" then
+				syncPayload.StudsPerTileU = job.su
+				syncPayload.StudsPerTileV = job.sv
+			end
+			ep:InvokeServer("SyncTexture", { syncPayload })
+			if job.tr and job.tr > 0 then
+				ep:InvokeServer("SyncTexture", {
+					{ Part = job.part, Face = job.face, TextureType = job.tType, Transparency = job.tr }
+				})
+			end
+		end)
+		if idx % 10 == 0 then
+			statusLbl.Text = string.format("3/7 Textures %d / %d...", idx, #texJobs)
+			task.wait(0.03)
+		end
+	end
+
+	-- STAGE 4: Colors & Materials
+	statusLbl.Text = "4/7 Applying colors & materials..."
+	local colorAll, matAll = {}, {}
+	for _, item in ipairs(spawned) do
+		local col = Color3.new(item.rec.cl[1], item.rec.cl[2], item.rec.cl[3])
+		local mat = Enum.Material[item.rec.mt] or Enum.Material.SmoothPlastic
+		table.insert(colorAll, { Part = item.part, Color = col, UnionColoring = true })
+		table.insert(matAll, { Part = item.part, Material = mat })
+	end
+	runBatched(colorAll, 60, function(slice) ep:InvokeServer("SyncColor", slice) end)
+	runBatched(matAll, 60, function(slice) ep:InvokeServer("SyncMaterial", slice) end)
+
+	-- STAGE 5: Collision & Transparency
+	statusLbl.Text = "5/7 Setting collision & transparency..."
+	local colAll, transAll = {}, {}
+	for _, item in ipairs(spawned) do
+		table.insert(colAll, { Part = item.part, CanCollide = (item.rec.cc ~= false) })
+		table.insert(transAll, { Part = item.part, Transparency = item.rec.tr or 0 })
+	end
+	runBatched(colAll, 60, function(slice) ep:InvokeServer("SyncCollision", slice) end)
+	runBatched(transAll, 60, function(slice) ep:InvokeServer("SyncTransparency", slice) end)
+
+	-- STAGE 6: PointLights / SpotLights / SurfaceLights
+	statusLbl.Text = "6/7 Adding lights..."
+	for _, item in ipairs(spawned) do
+		if item.rec.lts then
+			for _, l in ipairs(item.rec.lts) do
+				pcall(function()
+					local lType = l.tp or "PointLight"
+					ep:InvokeServer("CreateLights", { { Part = item.part, LightType = lType } })
+					local lSync = {
+						Part = item.part,
+						LightType = lType,
+						Color = Color3.new(l.cl[1], l.cl[2], l.cl[3]),
+						Brightness = l.br or 1,
+						Range = l.rn or 8,
+						Shadows = (l.sh == true),
+					}
+					if lType == "SpotLight" or lType == "SurfaceLight" then
+						lSync.Face = Enum.NormalId[l.fc] or Enum.NormalId.Front
+						lSync.Angle = l.an or 90
+					end
+					ep:InvokeServer("SyncLighting", { lSync })
+				end)
+			end
+		end
+	end
+
+	-- STAGE 7: Meshes
+	statusLbl.Text = "7/7 Building meshes..."
+	local meshCreateAll, meshTypeAll, meshFileAll = {}, {}, {}
+	for _, item in ipairs(spawned) do
+		local ms = item.rec.ms
+		if ms then
+			table.insert(meshCreateAll, { Part = item.part })
+			local mTypeName = ms.tp or "FileMesh"
+			local mEnum = Enum.MeshType[mTypeName] or Enum.MeshType.FileMesh
+			local sc = Vector3.new(ms.sc[1], ms.sc[2], ms.sc[3])
+			table.insert(meshTypeAll, { Part = item.part, MeshType = mEnum, Scale = sc })
+			if mEnum == Enum.MeshType.FileMesh and ms.id and ms.id ~= "" then
+				table.insert(meshFileAll, {
+					Part = item.part,
+					MeshType = Enum.MeshType.FileMesh,
+					MeshId = normalizeAssetId(ms.id),
+					TextureId = normalizeAssetId(ms.tx),
+					Scale = sc,
+				})
+			end
+		end
+	end
+	if #meshCreateAll > 0 then
+		runBatched(meshCreateAll, 50, function(slice) ep:InvokeServer("CreateMeshes", slice) end)
+		task.wait(0.05)
+		runBatched(meshTypeAll, 50, function(slice) ep:InvokeServer("SyncMesh", slice) end)
+		if #meshFileAll > 0 then
+			runBatched(meshFileAll, 50, function(slice) ep:InvokeServer("SyncMesh", slice) end)
+		end
+	end
+
+	-- STAGE 8: Surfaces & Anything Left
+	local surfAll = {}
+	for _, item in ipairs(spawned) do
+		if item.rec.sf then
+			local sMap = {}
+			for faceName, surfName in pairs(item.rec.sf) do
+				local fEnum = Enum.NormalId[faceName]
+				local sEnum = Enum.SurfaceType[surfName]
+				if fEnum and sEnum then
+					sMap[fEnum] = sEnum
+				end
+			end
+			table.insert(surfAll, { Part = item.part, Surfaces = sMap })
+		end
+	end
+	if #surfAll > 0 then
+		runBatched(surfAll, 50, function(slice) ep:InvokeServer("SyncSurface", slice) end)
+	end
+
+	statusLbl.Text = string.format("Done! Built '%s' (%d parts).", tostring(data.name), #lastBuiltParts)
 	building = false
 end
 
