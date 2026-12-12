@@ -226,32 +226,34 @@ local function getPartShapeName(part)
 end
 
 local function extractMeshData(p)
-	local mesh = p:FindFirstChildOfClass("DataModelMesh")
-	if mesh then
-		local mType = "Brick"
-		if mesh:IsA("SpecialMesh") then
-			mType = mesh.MeshType.Name
-		elseif mesh:IsA("CylinderMesh") then
-			mType = "Cylinder"
-		elseif mesh:IsA("BlockMesh") then
-			mType = "Brick"
+	local sm = p:FindFirstChildOfClass("SpecialMesh")
+	if sm then
+		if sm.MeshType == Enum.MeshType.FileMesh and sm.MeshId ~= "" then
+			return {
+				tp = "FileMesh",
+				id = sm.MeshId,
+				tx = sm.TextureId or "",
+				sc = { sm.Scale.X, sm.Scale.Y, sm.Scale.Z },
+			}
+		else
+			return {
+				tp = sm.MeshType.Name,
+				sc = { sm.Scale.X, sm.Scale.Y, sm.Scale.Z },
+			}
 		end
+	end
 
-		local id, tx = "", ""
-		if mesh:IsA("FileMesh") then
-			id = mesh.MeshId or ""
-			tx = mesh.TextureId or ""
-		end
+	local bm = p:FindFirstChildOfClass("BlockMesh")
+	if bm then
+		return { tp = "Brick", sc = { bm.Scale.X, bm.Scale.Y, bm.Scale.Z } }
+	end
 
-		return {
-			tp = mType,
-			id = id,
-			tx = tx,
-			sc = { mesh.Scale.X, mesh.Scale.Y, mesh.Scale.Z },
-			of = { mesh.Offset.X, mesh.Offset.Y, mesh.Offset.Z },
-			vc = { mesh.VertexColor.X, mesh.VertexColor.Y, mesh.VertexColor.Z },
-		}
-	elseif p:IsA("MeshPart") and p.MeshId ~= "" then
+	local cm = p:FindFirstChildOfClass("CylinderMesh")
+	if cm then
+		return { tp = "Cylinder", sc = { cm.Scale.X, cm.Scale.Y, cm.Scale.Z } }
+	end
+
+	if p:IsA("MeshPart") and p.MeshId ~= "" then
 		local mSize = p.MeshSize
 		local sx = (mSize.X > 0) and (p.Size.X / mSize.X) or 1
 		local sy = (mSize.Y > 0) and (p.Size.Y / mSize.Y) or 1
@@ -261,10 +263,9 @@ local function extractMeshData(p)
 			id = p.MeshId,
 			tx = p.TextureID or "",
 			sc = { sx, sy, sz },
-			of = { 0, 0, 0 },
-			vc = { 1, 1, 1 },
 		}
 	end
+
 	return nil
 end
 
@@ -276,7 +277,6 @@ local function extractTextures(p)
 				tp = d.ClassName,
 				fc = d.Face.Name,
 				tx = d.Texture,
-				tr = d.Transparency,
 			}
 			if d:IsA("Texture") then
 				item.su = d.StudsPerTileU
@@ -452,23 +452,18 @@ local function buildSavedMap(jsonStr)
 					table.insert(resizeB, { Part = part, CFrame = worldCF, Size = sz })
 
 					if rec.ms then
-						local mEnum = Enum.MeshType[rec.ms.tp or "FileMesh"] or Enum.MeshType.FileMesh
+						table.insert(meshCreateB, { Part = part })
+						local mTypeName = rec.ms.tp or "FileMesh"
+						local mEnum = Enum.MeshType[mTypeName] or Enum.MeshType.FileMesh
 						local syncEntry = {
 							Part = part,
 							MeshType = mEnum,
 							Scale = Vector3.new(rec.ms.sc[1], rec.ms.sc[2], rec.ms.sc[3]),
 						}
-						if rec.ms.of then
-							syncEntry.Offset = Vector3.new(rec.ms.of[1], rec.ms.of[2], rec.ms.of[3])
-						end
-						if rec.ms.vc then
-							syncEntry.VertexColor = Vector3.new(rec.ms.vc[1], rec.ms.vc[2], rec.ms.vc[3])
-						end
-						if mEnum == Enum.MeshType.FileMesh and rec.ms.id and rec.ms.id ~= "" then
-							syncEntry.MeshId = rec.ms.id
+						if mEnum == Enum.MeshType.FileMesh then
+							syncEntry.MeshId = rec.ms.id or ""
 							syncEntry.TextureId = rec.ms.tx or ""
 						end
-						table.insert(meshCreateB, { Part = part })
 						table.insert(meshSyncB, syncEntry)
 					end
 
@@ -483,7 +478,6 @@ local function buildSavedMap(jsonStr)
 								Face = face,
 								TextureType = tType,
 								Texture = d.tx,
-								Transparency = d.tr or 0,
 							}
 							if tType == "Texture" then
 								tSync.StudsPerTileU = d.su or 2
@@ -505,8 +499,14 @@ local function buildSavedMap(jsonStr)
 			if #colorB > 0 then ep:InvokeServer("SyncColor", colorB) end
 			if #transB > 0 then ep:InvokeServer("SyncTransparency", transB) end
 			if #resizeB > 0 then ep:InvokeServer("SyncResize", resizeB) end
-			if #meshCreateB > 0 then ep:InvokeServer("CreateMeshes", meshCreateB); ep:InvokeServer("SyncMesh", meshSyncB) end
-			if #texCreateB > 0 then ep:InvokeServer("CreateTextures", texCreateB); ep:InvokeServer("SyncTexture", texSyncB) end
+			if #meshCreateB > 0 then
+				ep:InvokeServer("CreateMeshes", meshCreateB)
+				ep:InvokeServer("SyncMesh", meshSyncB)
+			end
+			if #texCreateB > 0 then
+				ep:InvokeServer("CreateTextures", texCreateB)
+				ep:InvokeServer("SyncTexture", texSyncB)
+			end
 		end)
 		statusLbl.Text = string.format("Built %d / %d parts...", endIdx, total)
 		task.wait(0.08)
