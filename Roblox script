@@ -270,10 +270,17 @@ local function extractMeshData(p)
 		local sx = (mSize.X > 0.001) and (p.Size.X / mSize.X) or 1
 		local sy = (mSize.Y > 0.001) and (p.Size.Y / mSize.Y) or 1
 		local sz = (mSize.Z > 0.001) and (p.Size.Z / mSize.Z) or 1
+		local texId = p.TextureID or ""
+		if texId == "" then
+			local sa = p:FindFirstChildOfClass("SurfaceAppearance")
+			if sa and sa.ColorMap ~= "" then
+				texId = sa.ColorMap
+			end
+		end
 		return {
 			tp = "FileMesh",
 			id = normalizeAssetId(p.MeshId),
-			tx = normalizeAssetId(p.TextureID),
+			tx = normalizeAssetId(texId),
 			sc = { sx, sy, sz },
 		}
 	end
@@ -289,6 +296,7 @@ local function extractTextures(p)
 				tp = d.ClassName,
 				fc = d.Face.Name,
 				tx = normalizeAssetId(d.Texture),
+				tr = d.Transparency,
 			}
 			if d:IsA("Texture") then
 				item.su = d.StudsPerTileU
@@ -437,7 +445,7 @@ local function buildSavedMap(jsonStr)
 		local endIdx = math.min(total, startIdx + CHUNK - 1)
 		local anchorB, colB, matB, colorB, transB, resizeB = {}, {}, {}, {}, {}, {}
 		local meshCreateB, meshTypeB, meshSyncB = {}, {}, {}
-		local texCreateB, texSyncB = {}, {}
+		local texJobs = {}
 		local pending = (endIdx - startIdx) + 1
 
 		for i = startIdx, endIdx do
@@ -486,22 +494,17 @@ local function buildSavedMap(jsonStr)
 					local texturesToLoad = rec.dcs or (rec.dc and { rec.dc })
 					if texturesToLoad then
 						for _, d in ipairs(texturesToLoad) do
-							local face = Enum.NormalId[d.fc] or Enum.NormalId.Front
-							local tType = d.tp or "Decal"
 							local cleanTex = normalizeAssetId(d.tx)
 							if cleanTex ~= "" then
-								table.insert(texCreateB, { Part = part, Face = face, TextureType = tType })
-								local tSync = {
-									Part = part,
-									Face = face,
-									TextureType = tType,
-									Texture = cleanTex,
-								}
-								if tType == "Texture" then
-									tSync.StudsPerTileU = d.su or 2
-									tSync.StudsPerTileV = d.sv or 2
-								end
-								table.insert(texSyncB, tSync)
+								table.insert(texJobs, {
+									part = part,
+									face = Enum.NormalId[d.fc] or Enum.NormalId.Front,
+									tType = d.tp or "Decal",
+									tex = cleanTex,
+									tr = d.tr or 0,
+									su = d.su or 2,
+									sv = d.sv or 2,
+								})
 							end
 						end
 					end
@@ -524,12 +527,35 @@ local function buildSavedMap(jsonStr)
 				if #meshTypeB > 0 then ep:InvokeServer("SyncMesh", meshTypeB) end
 				if #meshSyncB > 0 then ep:InvokeServer("SyncMesh", meshSyncB) end
 			end
-			if #texCreateB > 0 then
-				ep:InvokeServer("CreateTextures", texCreateB)
-				task.wait(0.05)
-				ep:InvokeServer("SyncTexture", texSyncB)
-			end
 		end)
+
+		if #texJobs > 0 then
+			local texDone = #texJobs
+			for _, job in ipairs(texJobs) do
+				task.spawn(function()
+					pcall(function()
+						ep:InvokeServer("CreateTextures", {
+							{ Part = job.part, Face = job.face, TextureType = job.tType }
+						})
+						local syncData = {
+							Part = job.part,
+							Face = job.face,
+							TextureType = job.tType,
+							Texture = job.tex,
+							Transparency = job.tr,
+						}
+						if job.tType == "Texture" then
+							syncData.StudsPerTileU = job.su
+							syncData.StudsPerTileV = job.sv
+						end
+						ep:InvokeServer("SyncTexture", { syncData })
+					end)
+					texDone -= 1
+				end)
+			end
+			while texDone > 0 do task.wait() end
+		end
+
 		statusLbl.Text = string.format("Built %d / %d parts...", endIdx, total)
 		task.wait(0.08)
 	end
