@@ -38,6 +38,18 @@ local function findServerF3X()
 	return nil
 end
 
+local function normalizeAssetId(raw)
+	if not raw or raw == "" then return "" end
+	local s = tostring(raw)
+	local num = string.match(s, "rbxassetid://(%d+)")
+		or string.match(s, "[?&]id=(%d+)")
+		or string.match(s, "^(%d+)$")
+	if num then
+		return "rbxassetid://" .. num
+	end
+	return s
+end
+
 -- Main Draggable Window
 local frame = Instance.new("Frame")
 frame.Size = UDim2.new(0, 330, 0, 365)
@@ -231,8 +243,8 @@ local function extractMeshData(p)
 		if sm.MeshType == Enum.MeshType.FileMesh and sm.MeshId ~= "" then
 			return {
 				tp = "FileMesh",
-				id = sm.MeshId,
-				tx = sm.TextureId or "",
+				id = normalizeAssetId(sm.MeshId),
+				tx = normalizeAssetId(sm.TextureId),
 				sc = { sm.Scale.X, sm.Scale.Y, sm.Scale.Z },
 			}
 		else
@@ -255,13 +267,13 @@ local function extractMeshData(p)
 
 	if p:IsA("MeshPart") and p.MeshId ~= "" then
 		local mSize = p.MeshSize
-		local sx = (mSize.X > 0) and (p.Size.X / mSize.X) or 1
-		local sy = (mSize.Y > 0) and (p.Size.Y / mSize.Y) or 1
-		local sz = (mSize.Z > 0) and (p.Size.Z / mSize.Z) or 1
+		local sx = (mSize.X > 0.001) and (p.Size.X / mSize.X) or 1
+		local sy = (mSize.Y > 0.001) and (p.Size.Y / mSize.Y) or 1
+		local sz = (mSize.Z > 0.001) and (p.Size.Z / mSize.Z) or 1
 		return {
 			tp = "FileMesh",
-			id = p.MeshId,
-			tx = p.TextureID or "",
+			id = normalizeAssetId(p.MeshId),
+			tx = normalizeAssetId(p.TextureID),
 			sc = { sx, sy, sz },
 		}
 	end
@@ -272,11 +284,11 @@ end
 local function extractTextures(p)
 	local list = {}
 	for _, d in ipairs(p:GetChildren()) do
-		if d:IsA("Decal") or d:IsA("Texture") then
+		if (d:IsA("Decal") or d:IsA("Texture")) and d.Texture ~= "" then
 			local item = {
 				tp = d.ClassName,
 				fc = d.Face.Name,
-				tx = d.Texture,
+				tx = normalizeAssetId(d.Texture),
 			}
 			if d:IsA("Texture") then
 				item.su = d.StudsPerTileU
@@ -294,7 +306,7 @@ local function serializeParts(partList)
 	local originCF = root and CFrame.new(root.Position) or CFrame.new(0, 0, 0)
 
 	local records = {}
-	local meshCount = 0
+	local meshCount, texCount = 0, 0
 	for _, p in ipairs(partList) do
 		if p:IsA("BasePart") and not p:IsA("Terrain") and not isCharacterPart(p) and p.Transparency < 1 then
 			local relCF = originCF:ToObjectSpace(p.CFrame)
@@ -318,6 +330,7 @@ local function serializeParts(partList)
 			local texList = extractTextures(p)
 			if texList then
 				rec.dcs = texList
+				texCount += #texList
 			end
 
 			table.insert(records, rec)
@@ -330,10 +343,10 @@ local function serializeParts(partList)
 	if writefile then
 		local path = FOLDER_NAME .. "/" .. rawName .. ".json"
 		writefile(path, json)
-		statusLbl.Text = string.format("Saved %d parts (%d meshes) to %s!", #records, meshCount, path)
+		statusLbl.Text = string.format("Saved %d parts (%d meshes, %d tex)!", #records, meshCount, texCount)
 	elseif setclipboard then
 		setclipboard(json)
-		statusLbl.Text = string.format("Copied %d parts (%d meshes) JSON!", #records, meshCount)
+		statusLbl.Text = string.format("Copied %d parts (%d meshes, %d tex)!", #records, meshCount, texCount)
 	else
 		statusLbl.Text = "Executor lacks writefile/clipboard!"
 	end
@@ -419,10 +432,12 @@ local function buildSavedMap(jsonStr)
 	local total = #data.parts
 	statusLbl.Text = string.format("Building '%s' (%d parts)...", tostring(data.name), total)
 
-	local CHUNK = 45
+	local CHUNK = 40
 	for startIdx = 1, total, CHUNK do
 		local endIdx = math.min(total, startIdx + CHUNK - 1)
-		local anchorB, colB, matB, colorB, transB, resizeB, meshCreateB, meshSyncB, texCreateB, texSyncB = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+		local anchorB, colB, matB, colorB, transB, resizeB = {}, {}, {}, {}, {}, {}
+		local meshCreateB, meshTypeB, meshSyncB = {}, {}, {}
+		local texCreateB, texSyncB = {}, {}
 		local pending = (endIdx - startIdx) + 1
 
 		for i = startIdx, endIdx do
@@ -455,16 +470,17 @@ local function buildSavedMap(jsonStr)
 						table.insert(meshCreateB, { Part = part })
 						local mTypeName = rec.ms.tp or "FileMesh"
 						local mEnum = Enum.MeshType[mTypeName] or Enum.MeshType.FileMesh
-						local syncEntry = {
-							Part = part,
-							MeshType = mEnum,
-							Scale = Vector3.new(rec.ms.sc[1], rec.ms.sc[2], rec.ms.sc[3]),
-						}
-						if mEnum == Enum.MeshType.FileMesh then
-							syncEntry.MeshId = rec.ms.id or ""
-							syncEntry.TextureId = rec.ms.tx or ""
+						local sc = Vector3.new(rec.ms.sc[1], rec.ms.sc[2], rec.ms.sc[3])
+						table.insert(meshTypeB, { Part = part, MeshType = mEnum, Scale = sc })
+						if mEnum == Enum.MeshType.FileMesh and rec.ms.id and rec.ms.id ~= "" then
+							table.insert(meshSyncB, {
+								Part = part,
+								MeshType = Enum.MeshType.FileMesh,
+								MeshId = normalizeAssetId(rec.ms.id),
+								TextureId = normalizeAssetId(rec.ms.tx),
+								Scale = sc,
+							})
 						end
-						table.insert(meshSyncB, syncEntry)
 					end
 
 					local texturesToLoad = rec.dcs or (rec.dc and { rec.dc })
@@ -472,18 +488,21 @@ local function buildSavedMap(jsonStr)
 						for _, d in ipairs(texturesToLoad) do
 							local face = Enum.NormalId[d.fc] or Enum.NormalId.Front
 							local tType = d.tp or "Decal"
-							table.insert(texCreateB, { Part = part, Face = face, TextureType = tType })
-							local tSync = {
-								Part = part,
-								Face = face,
-								TextureType = tType,
-								Texture = d.tx,
-							}
-							if tType == "Texture" then
-								tSync.StudsPerTileU = d.su or 2
-								tSync.StudsPerTileV = d.sv or 2
+							local cleanTex = normalizeAssetId(d.tx)
+							if cleanTex ~= "" then
+								table.insert(texCreateB, { Part = part, Face = face, TextureType = tType })
+								local tSync = {
+									Part = part,
+									Face = face,
+									TextureType = tType,
+									Texture = cleanTex,
+								}
+								if tType == "Texture" then
+									tSync.StudsPerTileU = d.su or 2
+									tSync.StudsPerTileV = d.sv or 2
+								end
+								table.insert(texSyncB, tSync)
 							end
-							table.insert(texSyncB, tSync)
 						end
 					end
 				end
@@ -501,10 +520,13 @@ local function buildSavedMap(jsonStr)
 			if #resizeB > 0 then ep:InvokeServer("SyncResize", resizeB) end
 			if #meshCreateB > 0 then
 				ep:InvokeServer("CreateMeshes", meshCreateB)
-				ep:InvokeServer("SyncMesh", meshSyncB)
+				task.wait(0.04)
+				if #meshTypeB > 0 then ep:InvokeServer("SyncMesh", meshTypeB) end
+				if #meshSyncB > 0 then ep:InvokeServer("SyncMesh", meshSyncB) end
 			end
 			if #texCreateB > 0 then
 				ep:InvokeServer("CreateTextures", texCreateB)
+				task.wait(0.05)
 				ep:InvokeServer("SyncTexture", texSyncB)
 			end
 		end)
