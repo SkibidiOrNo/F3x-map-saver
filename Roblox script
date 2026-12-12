@@ -1,0 +1,632 @@
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+for _, name in ipairs({ "F3XMapSaverGui", "F3XMapLoaderGui", "F3XUnifiedMapGui" }) do
+	local old = playerGui:FindFirstChild(name)
+	if old then old:Destroy() end
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "F3XUnifiedMapGui"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+local FOLDER_NAME = "F3X_SavedMaps"
+if isfolder and makefolder and not isfolder(FOLDER_NAME) then
+	pcall(function() makefolder(FOLDER_NAME) end)
+end
+
+local targetKeywords = { "fork3x", "forkf3x", "fork", "building tools", "f3x", "btools" }
+local function findServerF3X()
+	for _, kw in ipairs(targetKeywords) do
+		for _, cont in ipairs({ player:FindFirstChild("Backpack"), player.Character }) do
+			if cont then
+				for _, item in ipairs(cont:GetChildren()) do
+					if (item:IsA("Tool") or item:IsA("HopperBin")) and string.find(string.lower(item.Name), kw, 1, true) then
+						local api = item:FindFirstChild("SyncAPI", true)
+						if api and api:FindFirstChild("ServerEndpoint") then
+							return api.ServerEndpoint
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Main Draggable Window
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 330, 0, 365)
+frame.Position = UDim2.new(0.5, -165, 0.5, -182)
+frame.BackgroundColor3 = Color3.fromRGB(22, 26, 34)
+frame.BackgroundTransparency = 0.06
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+local fStroke = Instance.new("UIStroke", frame)
+fStroke.Thickness = 2
+fStroke.Color = Color3.fromRGB(55, 65, 85)
+
+local title = Instance.new("TextLabel", frame)
+title.Size = UDim2.new(1, -46, 0, 28)
+title.Position = UDim2.new(0, 12, 0, 6)
+title.BackgroundTransparency = 1
+title.Text = "F3X MAP SAVER & LOADER"
+title.TextColor3 = Color3.fromRGB(120, 225, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+
+local btnClose = Instance.new("TextButton", frame)
+btnClose.Size = UDim2.new(0, 28, 0, 26)
+btnClose.Position = UDim2.new(1, -34, 0, 7)
+btnClose.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+btnClose.Text = "X"
+btnClose.TextColor3 = Color3.new(1, 1, 1)
+btnClose.Font = Enum.Font.GothamBold
+btnClose.TextSize = 13
+Instance.new("UICorner", btnClose).CornerRadius = UDim.new(0, 6)
+btnClose.MouseButton1Click:Connect(function() gui:Destroy() end)
+
+-- Tab Buttons
+local tabSaveBtn = Instance.new("TextButton", frame)
+tabSaveBtn.Size = UDim2.new(0, 150, 0, 32)
+tabSaveBtn.Position = UDim2.new(0, 10, 0, 38)
+tabSaveBtn.BackgroundColor3 = Color3.fromRGB(55, 145, 215)
+tabSaveBtn.Text = "SAVE MAP"
+tabSaveBtn.TextColor3 = Color3.new(1, 1, 1)
+tabSaveBtn.Font = Enum.Font.GothamBold
+tabSaveBtn.TextSize = 13
+Instance.new("UICorner", tabSaveBtn).CornerRadius = UDim.new(0, 8)
+
+local tabLoadBtn = Instance.new("TextButton", frame)
+tabLoadBtn.Size = UDim2.new(0, 150, 0, 32)
+tabLoadBtn.Position = UDim2.new(0, 170, 0, 38)
+tabLoadBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 66)
+tabLoadBtn.Text = "LOAD MAP (F3X)"
+tabLoadBtn.TextColor3 = Color3.new(1, 1, 1)
+tabLoadBtn.Font = Enum.Font.GothamBold
+tabLoadBtn.TextSize = 13
+Instance.new("UICorner", tabLoadBtn).CornerRadius = UDim.new(0, 8)
+
+local statusLbl = Instance.new("TextLabel", frame)
+statusLbl.Size = UDim2.new(1, -20, 0, 36)
+statusLbl.Position = UDim2.new(0, 10, 1, -40)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Ready."
+statusLbl.TextColor3 = Color3.fromRGB(205, 220, 235)
+statusLbl.Font = Enum.Font.Code
+statusLbl.TextSize = 12
+statusLbl.TextWrapped = true
+
+-- TAB 1: SAVE PAGE
+local savePage = Instance.new("Frame", frame)
+savePage.Size = UDim2.new(1, -20, 1, -120)
+savePage.Position = UDim2.new(0, 10, 0, 76)
+savePage.BackgroundTransparency = 1
+
+local nameBox = Instance.new("TextBox", savePage)
+nameBox.Size = UDim2.new(1, 0, 0, 36)
+nameBox.Position = UDim2.new(0, 0, 0, 4)
+nameBox.BackgroundColor3 = Color3.fromRGB(36, 42, 54)
+nameBox.Text = "MySavedMap"
+nameBox.PlaceholderText = "Enter Map Name..."
+nameBox.TextColor3 = Color3.new(1, 1, 1)
+nameBox.Font = Enum.Font.Code
+nameBox.TextSize = 14
+Instance.new("UICorner", nameBox).CornerRadius = UDim.new(0, 8)
+
+local function makeSaveBtn(txt, y, col)
+	local b = Instance.new("TextButton", savePage)
+	b.Size = UDim2.new(1, 0, 0, 38)
+	b.Position = UDim2.new(0, 0, 0, y)
+	b.BackgroundColor3 = col
+	b.Text = txt
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 13
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	return b
+end
+
+local btnSaveNearby = makeSaveBtn("Save Nearby Map (250 Studs)", 48, Color3.fromRGB(45, 155, 95))
+local btnSaveFull   = makeSaveBtn("Save Full Workspace Map", 94, Color3.fromRGB(65, 125, 205))
+local btnSaveSel    = makeSaveBtn("Save Local F3X Selection", 140, Color3.fromRGB(215, 135, 45))
+local btnGiveF3X    = makeSaveBtn("Give Local F3X (IY Asset)", 186, Color3.fromRGB(130, 85, 195))
+
+-- TAB 2: LOAD PAGE
+local loadPage = Instance.new("Frame", frame)
+loadPage.Size = UDim2.new(1, -20, 1, -120)
+loadPage.Position = UDim2.new(0, 10, 0, 76)
+loadPage.BackgroundTransparency = 1
+loadPage.Visible = false
+
+local useOriginalCoords = true
+local btnSpawnMode = Instance.new("TextButton", loadPage)
+btnSpawnMode.Size = UDim2.new(1, 0, 0, 32)
+btnSpawnMode.Position = UDim2.new(0, 0, 0, 4)
+btnSpawnMode.BackgroundColor3 = Color3.fromRGB(45, 155, 95)
+btnSpawnMode.Text = "Spawn: ORIGINAL POS"
+btnSpawnMode.TextColor3 = Color3.new(1, 1, 1)
+btnSpawnMode.Font = Enum.Font.GothamBold
+btnSpawnMode.TextSize = 12
+Instance.new("UICorner", btnSpawnMode).CornerRadius = UDim.new(0, 8)
+
+btnSpawnMode.MouseButton1Click:Connect(function()
+	useOriginalCoords = not useOriginalCoords
+	if useOriginalCoords then
+		btnSpawnMode.Text = "Spawn: ORIGINAL POS"
+		btnSpawnMode.BackgroundColor3 = Color3.fromRGB(45, 155, 95)
+	else
+		btnSpawnMode.Text = "Spawn: AT PLAYER"
+		btnSpawnMode.BackgroundColor3 = Color3.fromRGB(65, 125, 205)
+	end
+end)
+
+local listScroll = Instance.new("ScrollingFrame", loadPage)
+listScroll.Size = UDim2.new(1, 0, 0, 152)
+listScroll.Position = UDim2.new(0, 0, 0, 42)
+listScroll.BackgroundColor3 = Color3.fromRGB(32, 37, 48)
+listScroll.ScrollBarThickness = 5
+Instance.new("UICorner", listScroll).CornerRadius = UDim.new(0, 8)
+
+local btnRefresh = Instance.new("TextButton", loadPage)
+btnRefresh.Size = UDim2.new(0, 98, 0, 34)
+btnRefresh.Position = UDim2.new(0, 0, 0, 202)
+btnRefresh.BackgroundColor3 = Color3.fromRGB(65, 125, 205)
+btnRefresh.Text = "Refresh"
+btnRefresh.TextColor3 = Color3.new(1, 1, 1)
+btnRefresh.Font = Enum.Font.GothamBold
+btnRefresh.TextSize = 12
+Instance.new("UICorner", btnRefresh).CornerRadius = UDim.new(0, 8)
+
+local btnUndo = Instance.new("TextButton", loadPage)
+btnUndo.Size = UDim2.new(0, 102, 0, 34)
+btnUndo.Position = UDim2.new(0, 104, 0, 202)
+btnUndo.BackgroundColor3 = Color3.fromRGB(205, 115, 45)
+btnUndo.Text = "Undo Last"
+btnUndo.TextColor3 = Color3.new(1, 1, 1)
+btnUndo.Font = Enum.Font.GothamBold
+btnUndo.TextSize = 12
+Instance.new("UICorner", btnUndo).CornerRadius = UDim.new(0, 8)
+
+local btnWipeAll = Instance.new("TextButton", loadPage)
+btnWipeAll.Size = UDim2.new(0, 98, 0, 34)
+btnWipeAll.Position = UDim2.new(0, 212, 0, 202)
+btnWipeAll.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+btnWipeAll.Text = "Wipe Map"
+btnWipeAll.TextColor3 = Color3.new(1, 1, 1)
+btnWipeAll.Font = Enum.Font.GothamBold
+btnWipeAll.TextSize = 12
+Instance.new("UICorner", btnWipeAll).CornerRadius = UDim.new(0, 8)
+-- Saver Logic
+local function isCharacterPart(inst)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character and inst:IsDescendantOf(plr.Character) then return true end
+	end
+	return false
+end
+
+local function getPartShapeName(part)
+	if part:IsA("WedgePart") then return "Wedge"
+	elseif part:IsA("CornerWedgePart") then return "CornerWedge"
+	elseif part:IsA("Seat") then return "Seat"
+	elseif part:IsA("VehicleSeat") then return "VehicleSeat"
+	elseif part:IsA("TrussPart") then return "Truss"
+	elseif part:IsA("Part") then
+		if part.Shape == Enum.PartType.Ball then return "Ball"
+		elseif part.Shape == Enum.PartType.Cylinder then return "Cylinder" end
+	end
+	return "Normal"
+end
+
+local function extractMeshData(p)
+	local mesh = p:FindFirstChildOfClass("DataModelMesh")
+	if mesh then
+		local mType = "Brick"
+		if mesh:IsA("SpecialMesh") then
+			mType = mesh.MeshType.Name
+		elseif mesh:IsA("CylinderMesh") then
+			mType = "Cylinder"
+		elseif mesh:IsA("BlockMesh") then
+			mType = "Brick"
+		end
+
+		local id, tx = "", ""
+		if mesh:IsA("FileMesh") then
+			id = mesh.MeshId or ""
+			tx = mesh.TextureId or ""
+		end
+
+		return {
+			tp = mType,
+			id = id,
+			tx = tx,
+			sc = { mesh.Scale.X, mesh.Scale.Y, mesh.Scale.Z },
+			of = { mesh.Offset.X, mesh.Offset.Y, mesh.Offset.Z },
+			vc = { mesh.VertexColor.X, mesh.VertexColor.Y, mesh.VertexColor.Z },
+		}
+	elseif p:IsA("MeshPart") and p.MeshId ~= "" then
+		local mSize = p.MeshSize
+		local sx = (mSize.X > 0) and (p.Size.X / mSize.X) or 1
+		local sy = (mSize.Y > 0) and (p.Size.Y / mSize.Y) or 1
+		local sz = (mSize.Z > 0) and (p.Size.Z / mSize.Z) or 1
+		return {
+			tp = "FileMesh",
+			id = p.MeshId,
+			tx = p.TextureID or "",
+			sc = { sx, sy, sz },
+			of = { 0, 0, 0 },
+			vc = { 1, 1, 1 },
+		}
+	end
+	return nil
+end
+
+local function extractTextures(p)
+	local list = {}
+	for _, d in ipairs(p:GetChildren()) do
+		if d:IsA("Decal") or d:IsA("Texture") then
+			local item = {
+				tp = d.ClassName,
+				fc = d.Face.Name,
+				tx = d.Texture,
+				tr = d.Transparency,
+			}
+			if d:IsA("Texture") then
+				item.su = d.StudsPerTileU
+				item.sv = d.StudsPerTileV
+			end
+			table.insert(list, item)
+		end
+	end
+	return (#list > 0) and list or nil
+end
+
+local function serializeParts(partList)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local originCF = root and CFrame.new(root.Position) or CFrame.new(0, 0, 0)
+
+	local records = {}
+	local meshCount = 0
+	for _, p in ipairs(partList) do
+		if p:IsA("BasePart") and not p:IsA("Terrain") and not isCharacterPart(p) and p.Transparency < 1 then
+			local relCF = originCF:ToObjectSpace(p.CFrame)
+			local rec = {
+				sh = getPartShapeName(p),
+				cf = { relCF:GetComponents() },
+				wcf = { p.CFrame:GetComponents() },
+				sz = { p.Size.X, p.Size.Y, p.Size.Z },
+				cl = { p.Color.R, p.Color.G, p.Color.B },
+				mt = p.Material.Name,
+				tr = p.Transparency,
+				cc = p.CanCollide,
+			}
+
+			local meshData = extractMeshData(p)
+			if meshData then
+				rec.ms = meshData
+				meshCount += 1
+			end
+
+			local texList = extractTextures(p)
+			if texList then
+				rec.dcs = texList
+			end
+
+			table.insert(records, rec)
+		end
+	end
+
+	local rawName = string.gsub(nameBox.Text ~= "" and nameBox.Text or "SavedMap", "[^%w_%-]", "_")
+	local json = HttpService:JSONEncode({ name = rawName, count = #records, parts = records })
+
+	if writefile then
+		local path = FOLDER_NAME .. "/" .. rawName .. ".json"
+		writefile(path, json)
+		statusLbl.Text = string.format("Saved %d parts (%d meshes) to %s!", #records, meshCount, path)
+	elseif setclipboard then
+		setclipboard(json)
+		statusLbl.Text = string.format("Copied %d parts (%d meshes) JSON!", #records, meshCount)
+	else
+		statusLbl.Text = "Executor lacks writefile/clipboard!"
+	end
+end
+
+btnSaveNearby.MouseButton1Click:Connect(function()
+	statusLbl.Text = "Scanning nearby parts & meshes..."
+	task.wait()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local center = root and root.Position or Vector3.zero
+	local list = {}
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		if inst:IsA("BasePart") and (inst.Position - center).Magnitude <= 250 then
+			table.insert(list, inst)
+		end
+	end
+	serializeParts(list)
+end)
+
+btnSaveFull.MouseButton1Click:Connect(function()
+	statusLbl.Text = "Scanning full workspace..."
+	task.wait()
+	serializeParts(workspace:GetDescendants())
+end)
+
+btnSaveSel.MouseButton1Click:Connect(function()
+	local selected = {}
+	for _, container in ipairs({ playerGui, game:GetService("CoreGui") }) do
+		pcall(function()
+			for _, obj in ipairs(container:GetDescendants()) do
+				if obj:IsA("SelectionBox") and obj.Adornee and obj.Adornee:IsA("BasePart") then
+					table.insert(selected, obj.Adornee)
+				end
+			end
+		end)
+	end
+	if #selected == 0 then
+		statusLbl.Text = "No F3X selection boxes found!"
+		return
+	end
+	serializeParts(selected)
+end)
+
+btnGiveF3X.MouseButton1Click:Connect(function()
+	statusLbl.Text = "Loading local F3X (6695644299)..."
+	task.spawn(function()
+		local ok = pcall(function()
+			loadstring(game:GetObjects("rbxassetid://6695644299")[1].Source)()
+		end)
+		if ok then
+			statusLbl.Text = "Local F3X loaded into Backpack!"
+		else
+			statusLbl.Text = "Failed to load local F3X!"
+		end
+	end)
+end)
+
+-- Server Loader Logic
+local lastBuiltParts = {}
+local building = false
+
+local function buildSavedMap(jsonStr)
+	if building then return end
+	local ep = findServerF3X()
+	if not ep then
+		statusLbl.Text = "Equip or hold F3X / Fork3X / Btools first!"
+		return
+	end
+
+	local okDecode, data = pcall(function() return HttpService:JSONDecode(jsonStr) end)
+	if not okDecode or not data or not data.parts then
+		statusLbl.Text = "Invalid map JSON file!"
+		return
+	end
+
+	building = true
+	lastBuiltParts = {}
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local anchorOrigin = root and CFrame.new(root.Position) or CFrame.new(0, 10, 0)
+
+	local total = #data.parts
+	statusLbl.Text = string.format("Building '%s' (%d parts)...", tostring(data.name), total)
+
+	local CHUNK = 45
+	for startIdx = 1, total, CHUNK do
+		local endIdx = math.min(total, startIdx + CHUNK - 1)
+		local anchorB, colB, matB, colorB, transB, resizeB, meshCreateB, meshSyncB, texCreateB, texSyncB = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+		local pending = (endIdx - startIdx) + 1
+
+		for i = startIdx, endIdx do
+			local rec = data.parts[i]
+			task.spawn(function()
+				local worldCF
+				if useOriginalCoords and rec.wcf then
+					worldCF = CFrame.new(unpack(rec.wcf))
+				else
+					worldCF = anchorOrigin * CFrame.new(unpack(rec.cf))
+				end
+
+				local ok, part = pcall(function()
+					return ep:InvokeServer("CreatePart", rec.sh or "Normal", worldCF, workspace)
+				end)
+				if ok and part then
+					table.insert(lastBuiltParts, part)
+					local sz = Vector3.new(rec.sz[1], rec.sz[2], rec.sz[3])
+					local col = Color3.new(rec.cl[1], rec.cl[2], rec.cl[3])
+					local mat = Enum.Material[rec.mt] or Enum.Material.SmoothPlastic
+
+					table.insert(anchorB, { Part = part, Anchored = true })
+					table.insert(colB, { Part = part, CanCollide = (rec.cc ~= false) })
+					table.insert(matB, { Part = part, Material = mat })
+					table.insert(colorB, { Part = part, Color = col, UnionColoring = true })
+					table.insert(transB, { Part = part, Transparency = rec.tr or 0 })
+					table.insert(resizeB, { Part = part, CFrame = worldCF, Size = sz })
+
+					if rec.ms then
+						local mEnum = Enum.MeshType[rec.ms.tp or "FileMesh"] or Enum.MeshType.FileMesh
+						local syncEntry = {
+							Part = part,
+							MeshType = mEnum,
+							Scale = Vector3.new(rec.ms.sc[1], rec.ms.sc[2], rec.ms.sc[3]),
+						}
+						if rec.ms.of then
+							syncEntry.Offset = Vector3.new(rec.ms.of[1], rec.ms.of[2], rec.ms.of[3])
+						end
+						if rec.ms.vc then
+							syncEntry.VertexColor = Vector3.new(rec.ms.vc[1], rec.ms.vc[2], rec.ms.vc[3])
+						end
+						if mEnum == Enum.MeshType.FileMesh and rec.ms.id and rec.ms.id ~= "" then
+							syncEntry.MeshId = rec.ms.id
+							syncEntry.TextureId = rec.ms.tx or ""
+						end
+						table.insert(meshCreateB, { Part = part })
+						table.insert(meshSyncB, syncEntry)
+					end
+
+					local texturesToLoad = rec.dcs or (rec.dc and { rec.dc })
+					if texturesToLoad then
+						for _, d in ipairs(texturesToLoad) do
+							local face = Enum.NormalId[d.fc] or Enum.NormalId.Front
+							local tType = d.tp or "Decal"
+							table.insert(texCreateB, { Part = part, Face = face, TextureType = tType })
+							local tSync = {
+								Part = part,
+								Face = face,
+								TextureType = tType,
+								Texture = d.tx,
+								Transparency = d.tr or 0,
+							}
+							if tType == "Texture" then
+								tSync.StudsPerTileU = d.su or 2
+								tSync.StudsPerTileV = d.sv or 2
+							end
+							table.insert(texSyncB, tSync)
+						end
+					end
+				end
+				pending -= 1
+			end)
+		end
+
+		while pending > 0 do task.wait() end
+		pcall(function()
+			if #anchorB > 0 then ep:InvokeServer("SyncAnchor", anchorB) end
+			if #colB > 0 then ep:InvokeServer("SyncCollision", colB) end
+			if #matB > 0 then ep:InvokeServer("SyncMaterial", matB) end
+			if #colorB > 0 then ep:InvokeServer("SyncColor", colorB) end
+			if #transB > 0 then ep:InvokeServer("SyncTransparency", transB) end
+			if #resizeB > 0 then ep:InvokeServer("SyncResize", resizeB) end
+			if #meshCreateB > 0 then ep:InvokeServer("CreateMeshes", meshCreateB); ep:InvokeServer("SyncMesh", meshSyncB) end
+			if #texCreateB > 0 then ep:InvokeServer("CreateTextures", texCreateB); ep:InvokeServer("SyncTexture", texSyncB) end
+		end)
+		statusLbl.Text = string.format("Built %d / %d parts...", endIdx, total)
+		task.wait(0.08)
+	end
+
+	statusLbl.Text = string.format("Built '%s' (%d parts)!", tostring(data.name), #lastBuiltParts)
+	building = false
+end
+
+local function refreshFileList()
+	for _, ch in ipairs(listScroll:GetChildren()) do
+		if ch:IsA("Frame") or ch:IsA("TextButton") then ch:Destroy() end
+	end
+	if not (listfiles and isfolder and readfile and isfolder(FOLDER_NAME)) then
+		statusLbl.Text = "No saved maps found yet."
+		return
+	end
+	local files = listfiles(FOLDER_NAME)
+	local y = 4
+	for _, filePath in ipairs(files) do
+		if string.sub(filePath, -5) == ".json" then
+			local displayName = string.match(filePath, "([^/\\]+)%.json$") or filePath
+
+			local rowHolder = Instance.new("Frame", listScroll)
+			rowHolder.Size = UDim2.new(1, -12, 0, 32)
+			rowHolder.Position = UDim2.new(0, 6, 0, y)
+			rowHolder.BackgroundTransparency = 1
+
+			local row = Instance.new("TextButton", rowHolder)
+			row.Size = UDim2.new(1, -46, 1, 0)
+			row.Position = UDim2.new(0, 0, 0, 0)
+			row.BackgroundColor3 = Color3.fromRGB(48, 56, 72)
+			row.Text = "Load: " .. displayName
+			row.TextColor3 = Color3.new(1, 1, 1)
+			row.Font = Enum.Font.GothamBold
+			row.TextSize = 12
+			row.TextTruncate = Enum.TextTruncate.AtEnd
+			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+			row.MouseButton1Click:Connect(function()
+				local content = readfile(filePath)
+				task.spawn(function() buildSavedMap(content) end)
+			end)
+
+			local delBtn = Instance.new("TextButton", rowHolder)
+			delBtn.Size = UDim2.new(0, 42, 1, 0)
+			delBtn.Position = UDim2.new(1, -42, 0, 0)
+			delBtn.BackgroundColor3 = Color3.fromRGB(185, 55, 55)
+			delBtn.Text = "Del"
+			delBtn.TextColor3 = Color3.new(1, 1, 1)
+			delBtn.Font = Enum.Font.GothamBold
+			delBtn.TextSize = 12
+			Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 6)
+
+			delBtn.MouseButton1Click:Connect(function()
+				if delfile then
+					pcall(function() delfile(filePath) end)
+					statusLbl.Text = "Deleted " .. displayName .. ".json"
+					refreshFileList()
+				else
+					statusLbl.Text = "Executor lacks delfile!"
+				end
+			end)
+
+			y += 36
+		end
+	end
+	listScroll.CanvasSize = UDim2.new(0, 0, 0, y + 6)
+end
+
+btnRefresh.MouseButton1Click:Connect(refreshFileList)
+
+btnUndo.MouseButton1Click:Connect(function()
+	local ep = findServerF3X()
+	if ep and #lastBuiltParts > 0 then
+		local copy = lastBuiltParts
+		lastBuiltParts = {}
+		task.spawn(function()
+			pcall(function() ep:InvokeServer("Remove", copy) end)
+			statusLbl.Text = "Removed last imported map."
+		end)
+	else
+		statusLbl.Text = "Nothing to undo (or equip F3X)."
+	end
+end)
+
+btnWipeAll.MouseButton1Click:Connect(function()
+	local ep = findServerF3X()
+	if not ep then
+		statusLbl.Text = "Equip or hold F3X / Fork3X / Btools first!"
+		return
+	end
+	task.spawn(function()
+		local toRemove = {}
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			if inst:IsA("BasePart") and not inst:IsA("Terrain") and not inst.Locked and not isCharacterPart(inst) then
+				table.insert(toRemove, inst)
+			end
+		end
+		if #toRemove == 0 then
+			statusLbl.Text = "No unlocked F3X parts found to wipe."
+			return
+		end
+		pcall(function() ep:InvokeServer("Remove", toRemove) end)
+		lastBuiltParts = {}
+		statusLbl.Text = string.format("Wiped %d unlocked parts!", #toRemove)
+	end)
+end)
+
+tabSaveBtn.MouseButton1Click:Connect(function()
+	savePage.Visible = true
+	loadPage.Visible = false
+	tabSaveBtn.BackgroundColor3 = Color3.fromRGB(55, 145, 215)
+	tabLoadBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 66)
+end)
+
+tabLoadBtn.MouseButton1Click:Connect(function()
+	savePage.Visible = false
+	loadPage.Visible = true
+	tabSaveBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 66)
+	tabLoadBtn.BackgroundColor3 = Color3.fromRGB(220, 145, 45)
+	refreshFileList()
+end)
