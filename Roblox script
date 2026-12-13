@@ -4,6 +4,8 @@ local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
+local MAX_PARTS = 100000
+
 for _, name in ipairs({ "F3XMapSaverGui", "F3XMapLoaderGui", "F3XUnifiedMapGui" }) do
 	local old = playerGui:FindFirstChild(name)
 	if old then old:Destroy() end
@@ -68,7 +70,7 @@ local title = Instance.new("TextLabel", frame)
 title.Size = UDim2.new(1, -46, 0, 28)
 title.Position = UDim2.new(0, 12, 0, 6)
 title.BackgroundTransparency = 1
-title.Text = "F3X MAP SAVER & LOADER"
+title.Text = "F3X MAP SAVER & LOADER (100K)"
 title.TextColor3 = Color3.fromRGB(120, 225, 255)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 14
@@ -110,7 +112,7 @@ local statusLbl = Instance.new("TextLabel", frame)
 statusLbl.Size = UDim2.new(1, -20, 0, 36)
 statusLbl.Position = UDim2.new(0, 10, 1, -40)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Ready."
+statusLbl.Text = "Ready (Limit: 100,000 parts)."
 statusLbl.TextColor3 = Color3.fromRGB(205, 220, 235)
 statusLbl.Font = Enum.Font.Code
 statusLbl.TextSize = 12
@@ -351,7 +353,13 @@ local function serializeParts(partList)
 
 	local records = {}
 	local meshCount, texCount = 0, 0
-	for _, p in ipairs(partList) do
+	for idx, p in ipairs(partList) do
+		if #records >= MAX_PARTS then break end
+		if idx % 2500 == 0 then
+			statusLbl.Text = string.format("Scanning... %d / %d parts", #records, MAX_PARTS)
+			task.wait()
+		end
+
 		if p:IsA("BasePart") and not p:IsA("Terrain") and not isCharacterPart(p) and p.Transparency < 1 then
 			local relCF = originCF:ToObjectSpace(p.CFrame)
 			local rec = {
@@ -392,6 +400,9 @@ local function serializeParts(partList)
 		end
 	end
 
+	statusLbl.Text = string.format("Encoding %d parts to JSON...", #records)
+	task.wait()
+
 	local rawName = string.gsub(nameBox.Text ~= "" and nameBox.Text or "SavedMap", "[^%w_%-]", "_")
 	local json = HttpService:JSONEncode({ name = rawName, count = #records, parts = records })
 
@@ -417,13 +428,14 @@ btnSaveNearby.MouseButton1Click:Connect(function()
 	for _, inst in ipairs(workspace:GetDescendants()) do
 		if inst:IsA("BasePart") and (inst.Position - center).Magnitude <= 250 then
 			table.insert(list, inst)
+			if #list >= MAX_PARTS then break end
 		end
 	end
 	serializeParts(list)
 end)
 
 btnSaveFull.MouseButton1Click:Connect(function()
-	statusLbl.Text = "Scanning full workspace..."
+	statusLbl.Text = "Scanning full workspace (up to 100k)..."
 	task.wait()
 	serializeParts(workspace:GetDescendants())
 end)
@@ -435,6 +447,7 @@ btnSaveSel.MouseButton1Click:Connect(function()
 			for _, obj in ipairs(container:GetDescendants()) do
 				if obj:IsA("SelectionBox") and obj.Adornee and obj.Adornee:IsA("BasePart") then
 					table.insert(selected, obj.Adornee)
+					if #selected >= MAX_PARTS then break end
 				end
 			end
 		end)
@@ -460,7 +473,7 @@ btnGiveF3X.MouseButton1Click:Connect(function()
 	end)
 end)
 
--- Fast Staged Server Loader Logic
+-- Ultra-Fast Rolling-Pool Server Loader Logic (Up to 100k Parts)
 local lastBuiltParts = {}
 local building = false
 
@@ -471,9 +484,9 @@ local function runBatched(items, batchSize, fn)
 	for w = 1, waves do
 		local sIdx = (w - 1) * batchSize + 1
 		local eIdx = math.min(#items, w * batchSize)
-		local slice = {}
+		local slice = table.create(eIdx - sIdx + 1)
 		for j = sIdx, eIdx do
-			table.insert(slice, items[j])
+			slice[#slice + 1] = items[j]
 		end
 		task.spawn(function()
 			pcall(function() fn(slice) end)
@@ -491,6 +504,9 @@ local function buildSavedMap(jsonStr)
 		return
 	end
 
+	statusLbl.Text = "Decoding map JSON..."
+	task.wait()
+
 	local okDecode, data = pcall(function() return HttpService:JSONDecode(jsonStr) end)
 	if not okDecode or not data or not data.parts then
 		statusLbl.Text = "Invalid map JSON file!"
@@ -504,53 +520,68 @@ local function buildSavedMap(jsonStr)
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local anchorOrigin = root and CFrame.new(root.Position) or CFrame.new(0, 10, 0)
 
-	local total = #data.parts
-	local spawned = {}
+	local total = math.min(#data.parts, MAX_PARTS)
+	local spawned = table.create(total)
 
-	-- STAGE 1: Place Parts First (120 parallel per wave)
-	statusLbl.Text = string.format("1/7 Placing %d parts...", total)
-	local CHUNK = 120
-	for startIdx = 1, total, CHUNK do
-		local endIdx = math.min(total, startIdx + CHUNK - 1)
-		local anchorB = {}
-		local pending = (endIdx - startIdx) + 1
-		for i = startIdx, endIdx do
-			local rec = data.parts[i]
-			task.spawn(function()
+	-- STAGE 1: Rolling Worker Pool (250 continuous parallel CreatePart requests)
+	statusLbl.Text = string.format("1/7 Placing %d parts (250 workers)...", total)
+	local nextIdx = 1
+	local doneCount = 0
+	local anchorQueue = {}
+	local WORKERS = math.min(250, total)
+
+	for _ = 1, WORKERS do
+		task.spawn(function()
+			while true do
+				local i = nextIdx
+				if i > total then break end
+				nextIdx += 1
+
+				local rec = data.parts[i]
 				local worldCF = (useOriginalCoords and rec.wcf)
 					and CFrame.new(unpack(rec.wcf))
 					or (anchorOrigin * CFrame.new(unpack(rec.cf)))
+
 				local ok, part = pcall(function()
 					return ep:InvokeServer("CreatePart", rec.sh or "Normal", worldCF, workspace)
 				end)
 				if ok and part then
-					table.insert(lastBuiltParts, part)
-					table.insert(spawned, { part = part, rec = rec, cf = worldCF })
-					table.insert(anchorB, { Part = part, Anchored = true })
+					lastBuiltParts[#lastBuiltParts + 1] = part
+					spawned[#spawned + 1] = { part = part, rec = rec, cf = worldCF }
+					anchorQueue[#anchorQueue + 1] = { Part = part, Anchored = true }
 				end
-				pending -= 1
-			end)
-		end
-		while pending > 0 do task.wait() end
-		if #anchorB > 0 then
-			task.spawn(function() pcall(function() ep:InvokeServer("SyncAnchor", anchorB) end) end)
-		end
-		statusLbl.Text = string.format("1/7 Placed %d / %d parts...", endIdx, total)
+
+				doneCount += 1
+				if #anchorQueue >= 300 then
+					local flush = anchorQueue
+					anchorQueue = {}
+					task.spawn(function() pcall(function() ep:InvokeServer("SyncAnchor", flush) end) end)
+				end
+				if doneCount % 250 == 0 or doneCount == total then
+					statusLbl.Text = string.format("1/7 Placed %d / %d parts...", doneCount, total)
+				end
+			end
+		end)
 	end
 
-	-- STAGE 2: Scale & Position (SyncResize)
+	while doneCount < total do task.wait() end
+	if #anchorQueue > 0 then
+		pcall(function() ep:InvokeServer("SyncAnchor", anchorQueue) end)
+	end
+
+	-- STAGE 2: Scale & Position (Batches of 500)
 	statusLbl.Text = "2/7 Scaling parts..."
-	local resizeAll = {}
+	local resizeAll = table.create(#spawned)
 	for _, item in ipairs(spawned) do
 		local sz = Vector3.new(item.rec.sz[1], item.rec.sz[2], item.rec.sz[3])
-		table.insert(resizeAll, { Part = item.part, CFrame = item.cf, Size = sz })
+		resizeAll[#resizeAll + 1] = { Part = item.part, CFrame = item.cf, Size = sz }
 	end
-	runBatched(resizeAll, 250, function(slice)
+	runBatched(resizeAll, 500, function(slice)
 		ep:InvokeServer("SyncResize", slice)
 	end)
 
-	-- STAGE 3: Fast Batched Decals & Textures (grouped by face index so 150+ apply per call)
-	local faceLayers = {} -- layerIdx -> { create = {}, sync = {} }
+	-- STAGE 3: Fast Batched Decals & Textures (Batches of 500 per face layer)
+	local faceLayers = {}
 	local totalTexCount = 0
 	for _, item in ipairs(spawned) do
 		local texturesToLoad = item.rec.dcs or (item.rec.dc and { item.rec.dc })
@@ -591,48 +622,50 @@ local function buildSavedMap(jsonStr)
 	if totalTexCount > 0 then
 		statusLbl.Text = string.format("3/7 Adding %d decals & textures...", totalTexCount)
 		for _, layerData in ipairs(faceLayers) do
-			runBatched(layerData.create, 150, function(slice)
+			runBatched(layerData.create, 500, function(slice)
 				ep:InvokeServer("CreateTextures", slice)
 			end)
-			runBatched(layerData.sync, 150, function(slice)
+			runBatched(layerData.sync, 500, function(slice)
 				ep:InvokeServer("SyncTexture", slice)
 			end)
 		end
 	end
 
-	-- STAGE 4: Colors & Materials (Parallel Batches of 250)
+	-- STAGE 4: Colors & Materials (Parallel Batches of 500)
 	statusLbl.Text = "4/7 Applying colors & materials..."
-	local colorAll, matAll = {}, {}
+	local colorAll = table.create(#spawned)
+	local matAll = table.create(#spawned)
 	for _, item in ipairs(spawned) do
 		local col = Color3.new(item.rec.cl[1], item.rec.cl[2], item.rec.cl[3])
 		local mat = Enum.Material[item.rec.mt] or Enum.Material.SmoothPlastic
-		table.insert(colorAll, { Part = item.part, Color = col, UnionColoring = true })
-		table.insert(matAll, { Part = item.part, Material = mat })
+		colorAll[#colorAll + 1] = { Part = item.part, Color = col, UnionColoring = true }
+		matAll[#matAll + 1] = { Part = item.part, Material = mat }
 	end
 	local cDone = 2
-	task.spawn(function() runBatched(colorAll, 250, function(s) ep:InvokeServer("SyncColor", s) end); cDone -= 1 end)
-	task.spawn(function() runBatched(matAll, 250, function(s) ep:InvokeServer("SyncMaterial", s) end); cDone -= 1 end)
+	task.spawn(function() runBatched(colorAll, 500, function(s) ep:InvokeServer("SyncColor", s) end); cDone -= 1 end)
+	task.spawn(function() runBatched(matAll, 500, function(s) ep:InvokeServer("SyncMaterial", s) end); cDone -= 1 end)
 	while cDone > 0 do task.wait() end
 
-	-- STAGE 5: Collision & Transparency (Parallel Batches of 250)
+	-- STAGE 5: Collision & Transparency (Parallel Batches of 500)
 	statusLbl.Text = "5/7 Setting collision & transparency..."
-	local colAll, transAll = {}, {}
+	local colAll = table.create(#spawned)
+	local transAll = table.create(#spawned)
 	for _, item in ipairs(spawned) do
-		table.insert(colAll, { Part = item.part, CanCollide = (item.rec.cc ~= false) })
-		table.insert(transAll, { Part = item.part, Transparency = item.rec.tr or 0 })
+		colAll[#colAll + 1] = { Part = item.part, CanCollide = (item.rec.cc ~= false) }
+		transAll[#transAll + 1] = { Part = item.part, Transparency = item.rec.tr or 0 }
 	end
 	local sDone = 2
-	task.spawn(function() runBatched(colAll, 250, function(s) ep:InvokeServer("SyncCollision", s) end); sDone -= 1 end)
-	task.spawn(function() runBatched(transAll, 250, function(s) ep:InvokeServer("SyncTransparency", s) end); sDone -= 1 end)
+	task.spawn(function() runBatched(colAll, 500, function(s) ep:InvokeServer("SyncCollision", s) end); sDone -= 1 end)
+	task.spawn(function() runBatched(transAll, 500, function(s) ep:InvokeServer("SyncTransparency", s) end); sDone -= 1 end)
 	while sDone > 0 do task.wait() end
 
-	-- STAGE 6: Lights (Batches of 100)
+	-- STAGE 6: Lights (Batches of 250)
 	local lightCreateAll, lightSyncAll = {}, {}
 	for _, item in ipairs(spawned) do
 		if item.rec.lts then
 			for _, l in ipairs(item.rec.lts) do
 				local lType = l.tp or "PointLight"
-				table.insert(lightCreateAll, { Part = item.part, LightType = lType })
+				lightCreateAll[#lightCreateAll + 1] = { Part = item.part, LightType = lType }
 				local lSync = {
 					Part = item.part,
 					LightType = lType,
@@ -645,22 +678,22 @@ local function buildSavedMap(jsonStr)
 					lSync.Face = Enum.NormalId[l.fc] or Enum.NormalId.Front
 					lSync.Angle = l.an or 90
 				end
-				table.insert(lightSyncAll, lSync)
+				lightSyncAll[#lightSyncAll + 1] = lSync
 			end
 		end
 	end
 	if #lightCreateAll > 0 then
 		statusLbl.Text = string.format("6/7 Adding %d lights...", #lightCreateAll)
-		runBatched(lightCreateAll, 100, function(s) ep:InvokeServer("CreateLights", s) end)
-		runBatched(lightSyncAll, 100, function(s) ep:InvokeServer("SyncLighting", s) end)
+		runBatched(lightCreateAll, 250, function(s) ep:InvokeServer("CreateLights", s) end)
+		runBatched(lightSyncAll, 250, function(s) ep:InvokeServer("SyncLighting", s) end)
 	end
 
-	-- STAGE 7: Meshes (Batches of 200)
+	-- STAGE 7: Meshes (Batches of 500)
 	local meshCreateAll, meshSyncAll = {}, {}
 	for _, item in ipairs(spawned) do
 		local ms = item.rec.ms
 		if ms then
-			table.insert(meshCreateAll, { Part = item.part })
+			meshCreateAll[#meshCreateAll + 1] = { Part = item.part }
 			local mTypeName = ms.tp or "FileMesh"
 			local mEnum = Enum.MeshType[mTypeName] or Enum.MeshType.FileMesh
 			local sc = Vector3.new(ms.sc[1], ms.sc[2], ms.sc[3])
@@ -669,16 +702,16 @@ local function buildSavedMap(jsonStr)
 				syncEntry.MeshId = normalizeAssetId(ms.id)
 				syncEntry.TextureId = normalizeAssetId(ms.tx)
 			end
-			table.insert(meshSyncAll, syncEntry)
+			meshSyncAll[#meshSyncAll + 1] = syncEntry
 		end
 	end
 	if #meshCreateAll > 0 then
 		statusLbl.Text = string.format("7/7 Building %d meshes...", #meshCreateAll)
-		runBatched(meshCreateAll, 200, function(slice) ep:InvokeServer("CreateMeshes", slice) end)
-		runBatched(meshSyncAll, 200, function(slice) ep:InvokeServer("SyncMesh", slice) end)
+		runBatched(meshCreateAll, 500, function(slice) ep:InvokeServer("CreateMeshes", slice) end)
+		runBatched(meshSyncAll, 500, function(slice) ep:InvokeServer("SyncMesh", slice) end)
 	end
 
-	-- STAGE 8: Surfaces
+	-- STAGE 8: Surfaces (Batches of 500)
 	local surfAll = {}
 	for _, item in ipairs(spawned) do
 		if item.rec.sf then
@@ -690,11 +723,11 @@ local function buildSavedMap(jsonStr)
 					sMap[fEnum] = sEnum
 				end
 			end
-			table.insert(surfAll, { Part = item.part, Surfaces = sMap })
+			surfAll[#surfAll + 1] = { Part = item.part, Surfaces = sMap }
 		end
 	end
 	if #surfAll > 0 then
-		runBatched(surfAll, 200, function(slice) ep:InvokeServer("SyncSurface", slice) end)
+		runBatched(surfAll, 500, function(slice) ep:InvokeServer("SyncSurface", slice) end)
 	end
 
 	statusLbl.Text = string.format("Built '%s' (%d parts) in %.1fs!", tostring(data.name), #lastBuiltParts, os.clock() - t0)
